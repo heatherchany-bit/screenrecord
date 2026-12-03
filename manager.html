@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Remote Screen Manager</title>
+<style>
+  :root {
+    --bg: #0f1117;
+    --card: #1a1d27;
+    --accent: #3b82f6;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --online: #22c55e;
+    --offline: #ef4444;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+  }
+  #login-overlay {
+    position: fixed; inset: 0;
+    background: rgba(0,0,0,0.85);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 1000;
+  }
+  #login-box {
+    background: var(--card);
+    padding: 2rem;
+    border-radius: 12px;
+    width: 360px;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+  }
+  #login-box h2 { margin-bottom: 1.5rem; text-align: center; }
+  input {
+    width: 100%; padding: 0.75rem; margin-bottom: 1rem;
+    border: 1px solid #334155; border-radius: 6px;
+    background: #0f172a; color: var(--text); font-size: 1rem;
+  }
+  button {
+    background: var(--accent); color: white; border: none;
+    padding: 0.75rem 1.5rem; border-radius: 6px; cursor: pointer;
+    font-size: 1rem; width: 100%;
+  }
+  button:hover { filter: brightness(1.1); }
+  header {
+    padding: 1rem 2rem;
+    background: #111827;
+    border-bottom: 1px solid #1e293b;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  #grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+    gap: 1.5rem;
+    padding: 2rem;
+  }
+  .worker-card {
+    background: var(--card);
+    border-radius: 12px;
+    overflow: hidden;
+    position: relative;
+    cursor: pointer;
+    transition: transform 0.2s;
+    border: 1px solid #334155;
+  }
+  .worker-card:hover { transform: translateY(-4px); }
+  .worker-card video {
+    width: 100%; height: 240px; object-fit: contain; background: #000;
+  }
+  .card-info {
+    padding: 1rem;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .status {
+    display: flex; align-items: center; gap: 0.5rem;
+    font-size: 0.85rem; color: var(--muted);
+  }
+  .badge {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--online);
+  }
+  #modal {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.95);
+    display: none; flex-direction: column; z-index: 999;
+  }
+  #modal.active { display: flex; }
+  #modal-video {
+    flex: 1; width: 100%; object-fit: contain; background: #000;
+  }
+  #modal-controls {
+    padding: 1rem; background: #111827; display: flex; gap: 1rem; align-items: center;
+  }
+  #control-toggle {
+    background: #ef4444;
+  }
+  #control-toggle.active { background: #22c55e; }
+  #close-modal { width: auto; }
+</style>
+</head>
+<body>
+<div id="login-overlay">
+  <div id="login-box">
+    <h2>Manager Login</h2>
+    <input id="server-url" type="text" placeholder="Server URL (ws:// or wss://)" value="ws://localhost:3000">
+    <input id="password" type="password" placeholder="Manager Password">
+    <button id="login-btn">Connect</button>
+    <p id="login-error" style="color:#ef4444; margin-top:0.5rem; text-align:center;"></p>
+  </div>
+</div>
+
+<header>
+  <h1>Remote Screen Monitor</h1>
+  <div id="connection-status">Disconnected</div>
+</header>
+
+<div id="grid"></div>
+
+<div id="modal">
+  <video id="modal-video" autoplay playsinline></video>
+  <div id="modal-controls">
+    <button id="control-toggle">Control Mouse & Keyboard</button>
+    <button id="close-modal">Close</button>
+    <span id="modal-name"></span>
+  </div>
+</div>
+
+<script>
+const ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  // Add TURN servers here for production, e.g.:
+  // { urls: 'turn:your-turn-server.com:3478', username: 'user', credential: 'pass' }
+];
+
+let ws = null;
+let workers = new Map(); // id -> { name, video, pc, dc, pendingCandidates, status }
+let currentExpanded = null;
+let controlEnabled = false;
+
+const loginOverlay = document.getElementById('login-overlay');
+const loginBtn = document.getElementById('login-btn');
+const serverUrlInput = document.getElementById('server-url');
+const passwordInput = document.getElementById('password');
+const loginError = document.getElementById('login-error');
+const grid = document.getElementById('grid');
+const modal = document.getElementById('modal');
+const modalVideo = document.getElementById('modal-video');
+const controlToggle = document.getElementById('control-toggle');
+const closeModal = document.getElementById('close-modal');
+const connectionStatus = document.getElementById('connection-status');
+
+loginBtn.onclick = () => {
+  const url = serverUrlInput.value.trim();
+  const password = passwordInput.value;
+  if (!url || !password) return;
+  loginError.textContent = '';
+  connect(url, password);
+};
+
+function connect(url, password) {
+  ws = new WebSocket(url);
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: 'auth', role: 'manager', password }));
+  };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    handleMessage(msg);
+  };
+  ws.onclose = () => {
+    connectionStatus.textContent = 'Disconnected';
+    loginOverlay.style.display = 'flex';
+  };
+  ws.onerror = () => {
+    loginError.textContent = 'Connection failed';
+  };
+}
+
+function handleMessage(msg) {
+  if (msg.type === 'auth-success') {
+    loginOverlay.style.display = 'none';
+    connectionStatus.textContent = 'Connected';
+  } else if (msg.type === 'auth-failed') {
+    loginError.textContent = 'Invalid password';
+    ws.close();
+  } else if (msg.type === 'workers-list') {
+    msg.workers.forEach(w => addOrUpdateWorker(w.id, w.name));
+  } else if (msg.type === 'worker-joined') {
+    addOrUpdateWorker(msg.worker.id, msg.worker.name);
+  } else if (msg.type === 'worker-left') {
+    removeWorker(msg.workerId);
+  } else if (msg.type === 'webrtc-offer') {
+    handleOffer(msg);
+  } else if (msg.type === 'ice-candidate') {
+    handleRemoteIce(msg);
+  }
+}
+
+function addOrUpdateWorker(id, name) {
+  if (!workers.has(id)) {
+    const card = document.createElement('div');
+    card.className = 'worker-card';
+    card.dataset.id = id;
+    card.innerHTML = `
+      <video autoplay playsinline muted></video>
+      <div class="card-info">
+        <strong>${name}</strong>
+        <div class="status"><span class="badge"></span> Online</div>
+      </div>
+    `;
+    card.onclick = () => expandWorker(id);
+    grid.appendChild(card);
+    const video = card.querySelector('video');
+    workers.set(id, {
+      name,
+      video,
+      card,
+      pc: null,
+      dc: null,
+      pendingCandidates: [],
+      streamRequested: false
+    });
+    requestStream(id);
+  }
+}
+
+function removeWorker(id) {
+  const w = workers.get(id);
+  if (w) {
+    if (w.pc) w.pc.close();
+    w.card.remove();
+    workers.delete(id);
+    if (currentExpanded === id) closeExpanded();
+  }
+}
+
+function requestStream(workerId) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'request-stream', workerId }));
+  }
+}
+
+async function handleOffer(msg) {
+  const workerId = msg.workerId;
+  const worker = workers.get(workerId);
+  if (!worker) return;
+
+  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  worker.pc = pc;
+
+  pc.ontrack = (e) => {
+    const stream = e.streams && e.streams[0] ? e.streams[0] : new MediaStream([e.track]);
+    worker.video.srcObject = stream;
+    if (currentExpanded === workerId) {
+      modalVideo.srcObject = stream;
+    }
+  };
+
+  pc.onicecandidate = (e) => {
+    if (e.candidate && ws) {
+      ws.send(JSON.stringify({
+        type: 'ice-candidate',
+        candidate: e.candidate,
+        workerId,
+        toRole: 'worker'
+      }));
+    }
+  };
+
+  pc.ondatachannel = (e) => {
+    worker.dc = e.channel;
+    setupDataChannel(worker.dc, workerId);
+  };
+
+  await pc.setRemoteDescription(new RTCSessionDescription(msg.offer));
+
+  // Flush pending candidates
+  for (const c of worker.pendingCandidates) {
+    await pc.addIceCandidate(c);
+  }
+  worker.pendingCandidates = [];
+
+  const answer = await pc.createAnswer();
+  await pc.setLocalDescription(answer);
+
+  ws.send(JSON.stringify({
+    type: 'webrtc-answer',
+    workerId,
+    answer
+  }));
+}
+
+function handleRemoteIce(msg) {
+  const worker = workers.get(msg.workerId);
+  if (!worker || !worker.pc) return;
+  const candidate = new RTCIceCandidate(msg.candidate);
+  if (worker.pc.remoteDescription) {
+    worker.pc.addIceCandidate(candidate);
+  } else {
+    worker.pendingCandidates.push(candidate);
+  }
+}
+
+function setupDataChannel(dc, workerId) {
+  dc.onopen = () => console.log('DC open for', workerId);
+  dc.onmessage = (e) => console.log('DC msg', e.data); // optional feedback
+}
+
+function expandWorker(id) {
+  const worker = workers.get(id);
+  if (!worker) return;
+  currentExpanded = id;
+  modal.classList.add('active');
+  document.getElementById('modal-name').textContent = worker.name;
+  if (worker.video.srcObject) {
+    modalVideo.srcObject = worker.video.srcObject;
+  }
+  controlEnabled = false;
+  controlToggle.classList.remove('active');
+  controlToggle.textContent = 'Control Mouse & Keyboard';
+}
+
+function closeExpanded() {
+  modal.classList.remove('active');
+  currentExpanded = null;
+  controlEnabled = false;
+  modalVideo.srcObject = null;
+}
+
+closeModal.onclick = closeExpanded;
+
+controlToggle.onclick = () => {
+  controlEnabled = !controlEnabled;
+  controlToggle.classList.toggle('active', controlEnabled);
+  controlToggle.textContent = controlEnabled ? 'Control Active' : 'Control Mouse & Keyboard';
+};
+
+// Remote control events on modal video
+modalVideo.addEventListener('mousemove', (e) => {
+  if (!controlEnabled || !currentExpanded) return;
+  const worker = workers.get(currentExpanded);
+  if (!worker || !worker.dc || worker.dc.readyState !== 'open') return;
+  const rect = modalVideo.getBoundingClientRect();
+  const x = (e.clientX - rect.left) / rect.width;
+  const y = (e.clientY - rect.top) / rect.height;
+  worker.dc.send(JSON.stringify({ type: 'mouse-move', x, y }));
+});
+
+modalVideo.addEventListener('mousedown', (e) => {
+  if (!controlEnabled || !currentExpanded) return;
+  const worker = workers.get(currentExpanded);
+  if (!worker?.dc || worker.dc.readyState !== 'open') return;
+  worker.dc.send(JSON.stringify({ type: 'mouse-click', button: e.button, action: 'down' }));
+});
+
+modalVideo.addEventListener('mouseup', (e) => {
+  if (!controlEnabled || !currentExpanded) return;
+  const worker = workers.get(currentExpanded);
+  if (!worker?.dc || worker.dc.readyState !== 'open') return;
+  worker.dc.send(JSON.stringify({ type: 'mouse-click', button: e.button, action: 'up' }));
+});
+
+modalVideo.addEventListener('wheel', (e) => {
+  if (!controlEnabled || !currentExpanded) return;
+  const worker = workers.get(currentExpanded);
+  if (!worker?.dc || worker.dc.readyState !== 'open') return;
+  worker.dc.send(JSON.stringify({ type: 'scroll', deltaY: e.deltaY }));
+});
+
+document.addEventListener('keydown', (e) => {
+  if (!controlEnabled || !currentExpanded) return;
+  const worker = workers.get(currentExpanded);
+  if (!worker?.dc || worker.dc.readyState !== 'open') return;
+  e.preventDefault();
+  worker.dc.send(JSON.stringify({ type: 'key', key: e.key, code: e.code, action: 'down' }));
+});
+
+document.addEventListener('keyup', (e) => {
+  if (!controlEnabled || !currentExpanded) return;
+  const worker = workers.get(currentExpanded);
+  if (!worker?.dc || worker.dc.readyState !== 'open') return;
+  worker.dc.send(JSON.stringify({ type: 'key', key: e.key, code: e.code, action: 'up' }));
+});
+</script>
+</body>
+</html>
