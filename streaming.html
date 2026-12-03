@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html>
+<head><title>Stream</title></head>
+<body>
+<script>
+const { ipcRenderer, desktopCapturer } = require('electron');
+
+let pc = null;
+let dc = null;
+let pendingCandidates = [];
+
+ipcRenderer.on('start-stream', async (e, { managerId, iceServers }) => {
+  if (pc) pc.close();
+  pendingCandidates = [];
+
+  pc = new RTCPeerConnection({ iceServers });
+
+  const sources = await desktopCapturer.getSources({ types: ['screen'] });
+  const source = sources[0];
+
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: {
+      mandatory: {
+        chromeMediaSource: 'desktop',
+        chromeMediaSourceId: source.id,
+        minWidth: 1280,
+        maxWidth: 1920,
+        minHeight: 720,
+        maxHeight: 1080
+      }
+    }
+  });
+
+  stream.getTracks().forEach(track => pc.addTrack(track, stream));
+
+  dc = pc.createDataChannel('control');
+  dc.onopen = () => console.log('Control channel open');
+  dc.onmessage = (ev) => {
+    try {
+      const cmd = JSON.parse(ev.data);
+      ipcRenderer.send('control-command', cmd);
+    } catch {}
+  };
+
+  pc.onicecandidate = (ev) => {
+    if (ev.candidate) {
+      ipcRenderer.send('send-signaling', {
+        type: 'ice-candidate',
+        candidate: ev.candidate,
+        managerId
+      });
+    }
+  };
+
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  ipcRenderer.send('send-signaling', {
+    type: 'webrtc-offer',
+    offer,
+    managerId
+  });
+});
+
+ipcRenderer.on('signaling', async (e, msg) => {
+  if (!pc) return;
+  if (msg.type === 'webrtc-answer') {
+    await pc.setRemoteDescription(new RTCSessionDescription(msg.answer));
+    for (const c of pendingCandidates) {
+      await pc.addIceCandidate(c);
+    }
+    pendingCandidates = [];
+  } else if (msg.type === 'ice-candidate') {
+    const candidate = new RTCIceCandidate(msg.candidate);
+    if (pc.remoteDescription) {
+      await pc.addIceCandidate(candidate);
+    } else {
+      pendingCandidates.push(candidate);
+    }
+  }
+});
+</script>
+</body>
+</html>
