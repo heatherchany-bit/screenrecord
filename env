@@ -1,0 +1,3 @@
+MANAGER_PASSWORD=manager123
+WORKER_SECRET=workersecret
+PORT=3000

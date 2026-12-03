@@ -1,0 +1,20 @@
+{
+  "name": "remote-screen-server",
+  "version": "1.0.0",
+  "description": "Signaling server for multi-worker remote screen monitoring",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "nodemon server.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "uuid": "^10.0.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "^31.0.0",
+    "nodemon": "^3.1.4"
+  }
+}
