@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Worker Setup</title>
+<style>
+  body {
+    font-family: system-ui, sans-serif;
+    background: #0f1117;
+    color: #e2e8f0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    margin: 0;
+  }
+  .setup {
+    background: #1a1d27;
+    padding: 2rem;
+    border-radius: 12px;
+    width: 400px;
+  }
+  input, button {
+    width: 100%;
+    padding: 0.75rem;
+    margin-bottom: 1rem;
+    border-radius: 6px;
+    border: 1px solid #334155;
+    background: #0f172a;
+    color: #e2e8f0;
+    font-size: 1rem;
+  }
+  button {
+    background: #3b82f6;
+    border: none;
+    cursor: pointer;
+  }
+  #status { text-align: center; margin-top: 1rem; color: #94a3b8; }
+  .active { color: #22c55e; }
+</style>
+</head>
+<body>
+<div class="setup">
+  <h2>Worker Setup</h2>
+  <input id="name" placeholder="Your Name" />
+  <input id="server" placeholder="Server URL (ws:// or wss://)" />
+  <input id="secret" type="password" placeholder="Worker Secret" />
+  <button id="save">Save & Start Sharing</button>
+  <div id="status">Not connected</div>
+</div>
+<script>
+const nameInput = document.getElementById('name');
+const serverInput = document.getElementById('server');
+const secretInput = document.getElementById('secret');
+const statusEl = document.getElementById('status');
+
+window.electronAPI.getConfig().then(config => {
+  if (config) {
+    nameInput.value = config.name || '';
+    serverInput.value = config.server || '';
+    secretInput.value = config.secret || '';
+  }
+});
+
+document.getElementById('save').onclick = async () => {
+  const config = {
+    name: nameInput.value.trim(),
+    server: serverInput.value.trim(),
+    secret: secretInput.value
+  };
+  if (!config.name || !config.server || !config.secret) {
+    statusEl.textContent = 'All fields required';
+    return;
+  }
+  await window.electronAPI.saveConfig(config);
+  statusEl.textContent = 'Starting...';
+  window.electronAPI.startSharing(config);
+};
+
+window.electronAPI.onStatus((status) => {
+  statusEl.textContent = status;
+  statusEl.className = status.includes('Active') ? 'active' : '';
+});
+
+window.electronAPI.onError((err) => {
+  statusEl.textContent = 'Error: ' + err;
+});
+</script>
+</body>
+</html>
